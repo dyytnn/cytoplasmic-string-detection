@@ -1,0 +1,94 @@
+diff --git a/ultralytics/models/yolo/detect/val.py b/ultralytics/models/yolo/detect/val.py
+index ab2375c26..2123054f0 100644
+--- a/ultralytics/models/yolo/detect/val.py
++++ b/ultralytics/models/yolo/detect/val.py
+@@ -56,7 +56,12 @@ class DetectionValidator(BaseValidator):
+         self.is_lvis = False
+         self.class_map = None
+         self.args.task = "detect"
+-        self.iouv = torch.linspace(0.5, 0.95, 10)  # IoU vector for mAP@0.5:0.95
++        # self.iouv = torch.linspace(0.5, 0.95, 10)  # IoU vector for mAP@0.5:0.95
++
++        base_iou = torch.linspace(0.5, 0.95, 10)
++        extra_iou = torch.tensor([0.25])
++        self.iouv = torch.cat((extra_iou, base_iou))
++        
+         self.niou = self.iouv.numel()
+         self.metrics = DetMetrics()
+ 
+diff --git a/ultralytics/nn/tasks.py b/ultralytics/nn/tasks.py
+index 7c28d16ea..5a78ca9b9 100644
+--- a/ultralytics/nn/tasks.py
++++ b/ultralytics/nn/tasks.py
+@@ -12,6 +12,7 @@ import torch.nn as nn
+ 
+ from ultralytics.nn.autobackend import check_class_names
+ from ultralytics.nn.modules import (
++    CBAM,
+     AIFI,
+     C1,
+     C2,
+diff --git a/ultralytics/utils/loss.py b/ultralytics/utils/loss.py
+index eebfa474d..471edcfee 100644
+--- a/ultralytics/utils/loss.py
++++ b/ultralytics/utils/loss.py
+@@ -85,6 +85,36 @@ class FocalLoss(nn.Module):
+         return loss.mean(1).sum()
+ 
+ 
++class SoftTargetFocalBCELoss(nn.Module):
++    """Soft-target focal BCE loss for YOLO detection/OBB classification logits.
++
++    This loss accepts logits and soft targets with the same shape, e.g.
++    [batch, num_anchors, num_classes]. It is intended to replace only the
++    classification branch, not bbox, DFL, or angle losses.
++    """
++
++    def __init__(self, gamma: float = 2.0, alpha: float | None = 0.25):
++        """Initialize soft-target focal BCE with focusing and class-balance factors."""
++        super().__init__()
++        self.gamma = gamma
++        self.alpha = alpha
++
++    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
++        """Compute unreduced focal BCE from logits and soft target scores."""
++        bce_loss = F.binary_cross_entropy_with_logits(pred, target, reduction="none")
++        pred_prob = pred.sigmoid()
++
++        # Soft-target extension of pt: target=1 -> p, target=0 -> 1-p.
++        p_t = target * pred_prob + (1.0 - target) * (1.0 - pred_prob)
++        focal_factor = (1.0 - p_t).clamp(min=0.0).pow(self.gamma)
++
++        if self.alpha is not None:
++            alpha_factor = target * self.alpha + (1.0 - target) * (1.0 - self.alpha)
++            bce_loss = alpha_factor * bce_loss
++
++        return focal_factor * bce_loss
++
++
+ class DFLoss(nn.Module):
+     """Criterion class for computing Distribution Focal Loss (DFL)."""
+ 
+@@ -973,6 +1003,10 @@ class v8OBBLoss(v8DetectionLoss):
+             topk2=tal_topk2,
+         )
+         self.bbox_loss = RotatedBboxLoss(self.reg_max).to(self.device)
++        # CUSTOM OBB CLS LOSS START
++        # Replaces only the OBB classification BCE branch for custom experiments.
++        self.soft_focal_cls_loss = SoftTargetFocalBCELoss(gamma=2.0, alpha=0.25).to(self.device)
++        # CUSTOM OBB CLS LOSS END
+ 
+     def preprocess(self, targets: torch.Tensor, batch_size: int, scale_tensor: torch.Tensor) -> torch.Tensor:
+         """Preprocess targets for oriented bounding box detection."""
+@@ -1042,7 +1076,10 @@ class v8OBBLoss(v8DetectionLoss):
+ 
+         # Cls loss
+         # loss[1] = self.varifocal_loss(pred_scores, target_scores, target_labels) / target_scores_sum  # VFL way
+-        loss[1] = self.bce(pred_scores, target_scores.to(dtype)).sum() / target_scores_sum  # BCE
++        # loss[1] = self.bce(pred_scores, target_scores.to(dtype)).sum() / target_scores_sum  # BCE  # ORIGINAL ULTRALYTICS
++        # CUSTOM OBB CLS LOSS START
++        loss[1] = self.soft_focal_cls_loss(pred_scores, target_scores.to(dtype)).sum() / target_scores_sum  # Soft-target focal BCE
++        # CUSTOM OBB CLS LOSS END
+ 
+         # Bbox loss
+         if fg_mask.sum():
