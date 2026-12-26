@@ -1,0 +1,2 @@
+arms:
+  - {task: pose, arm: seg_pose_smoke, seed: 0, phase: 2, overrides: {epochs: 20, patience: 20}}

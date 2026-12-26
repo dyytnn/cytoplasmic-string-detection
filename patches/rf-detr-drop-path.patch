@@ -1,0 +1,29 @@
+diff --git a/src/rfdetr/models/lwdetr.py b/src/rfdetr/models/lwdetr.py
+index f85ae37..72f314c 100644
+--- a/src/rfdetr/models/lwdetr.py
++++ b/src/rfdetr/models/lwdetr.py
+@@ -276,13 +276,18 @@ class LWDETR(nn.Module):
+     def update_drop_path(self, drop_path_rate, vit_encoder_num_layers):
+         """ """
+         dp_rates = [x.item() for x in torch.linspace(0, drop_path_rate, vit_encoder_num_layers)]
++        encoder = self.backbone[0].encoder
+         for i in range(vit_encoder_num_layers):
+-            if hasattr(self.backbone[0].encoder, 'blocks'): # Not aimv2
+-                if hasattr(self.backbone[0].encoder.blocks[i].drop_path, 'drop_prob'):
+-                    self.backbone[0].encoder.blocks[i].drop_path.drop_prob = dp_rates[i]
+-            else: # aimv2
+-                if hasattr(self.backbone[0].encoder.trunk.blocks[i].drop_path, 'drop_prob'):
+-                    self.backbone[0].encoder.trunk.blocks[i].drop_path.drop_prob = dp_rates[i]
++            if hasattr(encoder, 'blocks'):  # e.g. plain ViT
++                layer = encoder.blocks[i]
++            elif hasattr(encoder, 'encoder') and hasattr(encoder.encoder, 'layer'):  # DinoV2 windowed
++                layer = encoder.encoder.layer[i]
++            elif hasattr(encoder, 'trunk') and hasattr(encoder.trunk, 'blocks'):  # aimv2
++                layer = encoder.trunk.blocks[i]
++            else:
++                return  # unsupported encoder, skip silently
++            if hasattr(layer, 'drop_path') and hasattr(layer.drop_path, 'drop_prob'):
++                layer.drop_path.drop_prob = dp_rates[i]
+
+     def update_dropout(self, drop_rate):
+         for module in self.transformer.modules():

@@ -1,0 +1,36 @@
+#
+
+nc: 80  # overridden at training time
+scales:
+  m: [0.50, 1.00, 512]
+
+backbone:
+  - [-1, 1, Conv,  [64, 3, 2]]             # 0  P1/2    actual 64ch
+  - [-1, 1, Conv,  [128, 3, 2]]            # 1  P2/4    actual 128ch
+  - [-1, 2, C3k2, [256, false, 0.25]]      # 2          actual 256ch
+  - [-1, 1, Conv,  [256, 3, 2]]            # 3  P3/8    actual 256ch
+  - [-1, 2, C3k2, [512, false, 0.25]]      # 4          actual 512ch ← P3 backbone output
+  - [-1, 1, CBAM, [512]]                   # 5          CBAM P3 (512 actual)
+  - [-1, 1, Conv,  [512, 3, 2]]            # 6  P4/16   actual 512ch
+  - [-1, 2, C3k2, [512, true]]             # 7          actual 512ch ← P4 backbone output
+  - [-1, 1, CBAM, [512]]                   # 8          CBAM P4 (512 actual)
+  - [-1, 1, Conv,  [1024, 3, 2]]           # 9  P5/32   actual 512ch (capped)
+  - [-1, 2, C3k2, [1024, true]]            # 10         actual 512ch (capped) ← P5 backbone output
+  - [-1, 1, CBAM, [512]]                   # 11         CBAM P5 (512 actual)
+  - [-1, 1, SPPF, [1024, 5]]              # 12         actual 512ch (capped)
+  - [-1, 2, C2PSA, [1024]]               # 13         actual 512ch (capped)
+
+head:
+  - [-1, 1, nn.Upsample, [None, 2, nearest]]   # 14
+  - [[-1, 8], 1, Concat, [1]]                  # 15  cat P4 CBAM (was [−1,6])
+  - [-1, 2, C3k2, [512, false]]                # 16
+  - [-1, 1, nn.Upsample, [None, 2, nearest]]   # 17
+  - [[-1, 5], 1, Concat, [1]]                  # 18  cat P3 CBAM (was [−1,4])
+  - [-1, 2, C3k2, [256, false]]                # 19  P3 neck output → detect
+  - [-1, 1, Conv, [256, 3, 2]]                 # 20
+  - [[-1, 16], 1, Concat, [1]]                # 21  (was [−1,13])
+  - [-1, 2, C3k2, [512, false]]                # 22  P4 neck output → detect
+  - [-1, 1, Conv, [512, 3, 2]]                 # 23
+  - [[-1, 13], 1, Concat, [1]]                # 24  cat C2PSA (was [−1,10])
+  - [-1, 2, C3k2, [1024, true]]               # 25  P5 neck output → detect
+  - [[19, 22, 25], 1, OBB, [nc, 1]]           # 26  OBB head (was [16,19,22])

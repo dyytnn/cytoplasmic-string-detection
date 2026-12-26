@@ -1,0 +1,13 @@
+arms:
+  - {task: detect, arm: hbb_deg0,   seed: 0, phase: 1, overrides: {degrees: 0.0}}
+  - {task: detect, arm: hbb_deg0,   seed: 1, phase: 1, overrides: {degrees: 0.0}}
+  - {task: detect, arm: hbb_deg0,   seed: 2, phase: 1, overrides: {degrees: 0.0}}
+  - {task: detect, arm: hbb_deg180, seed: 0, phase: 1, overrides: {degrees: 180.0}}
+  - {task: detect, arm: hbb_deg180, seed: 1, phase: 1, overrides: {degrees: 180.0}}
+  - {task: detect, arm: hbb_deg180, seed: 2, phase: 1, overrides: {degrees: 180.0}}
+  - {task: detect, arm: hbb_deg45,  seed: 0, phase: 1, overrides: {degrees: 45.0}}
+  - {task: detect, arm: hbb_deg45,  seed: 1, phase: 1, overrides: {degrees: 45.0}}
+  - {task: detect, arm: hbb_deg45,  seed: 2, phase: 1, overrides: {degrees: 45.0}}
+  - {task: detect, arm: hbb_deg90,  seed: 0, phase: 1, overrides: {degrees: 90.0}}
+  - {task: detect, arm: hbb_deg90,  seed: 1, phase: 1, overrides: {degrees: 90.0}}
+  - {task: detect, arm: hbb_deg90,  seed: 2, phase: 1, overrides: {degrees: 90.0}}

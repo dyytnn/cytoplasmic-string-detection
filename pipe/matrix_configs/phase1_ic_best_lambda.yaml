@@ -1,0 +1,3 @@
+arms:
+  - {task: detect_aux, arm: hbb_aux_l1.0, seed: 1, phase: 1, overrides: {ang_weight: 1.0}}
+  - {task: detect_aux, arm: hbb_aux_l1.0, seed: 2, phase: 1, overrides: {ang_weight: 1.0}}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from obb_augment import RandomResizedCropOBB  # noqa: E402 -- reuse, already tes
 from ultralytics.utils import colorstr
 from ultralytics.utils.torch_utils import unwrap_model
 
-OBB_SOURCE_ROOT = Path(__import__("os").environ.get("JMLMC_DATA_ROOT", "data")) / "data_622_2"
+OBB_SOURCE_ROOT = Path(os.getenv("CS_DATA_ROOT", Path(__file__).resolve().parents[2] / "data")).resolve() / "obb"
 
 
 def _load_obb_segments_for_stem(stem: str, split: str) -> list:

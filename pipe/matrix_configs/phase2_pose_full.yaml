@@ -1,0 +1,4 @@
+arms:
+  - {task: pose, arm: seg_pose, seed: 0, phase: 2}
+  - {task: pose, arm: seg_pose, seed: 1, phase: 2}
+  - {task: pose, arm: seg_pose, seed: 2, phase: 2}

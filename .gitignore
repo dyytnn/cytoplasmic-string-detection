@@ -221,3 +221,27 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Private inputs, checkpoints, cached predictions and training artifacts
+data/
+datasets/
+weights/
+runs/
+logs/
+outputs/
+.test-config/
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.csv
+*.npz
+*.npy
+*.pkl
+*.png
+*.jpg
+*.jpeg
+*.tif
+*.tiff
+*.mp4
+*.avi

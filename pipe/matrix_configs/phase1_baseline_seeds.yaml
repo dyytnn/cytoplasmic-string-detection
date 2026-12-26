@@ -1,0 +1,5 @@
+arms:
+  - {task: detect, arm: hbb_base, seed: 1, phase: 1}
+  - {task: detect, arm: hbb_base, seed: 2, phase: 1}
+  - {task: obb,    arm: obb_base, seed: 1, phase: 1}
+  - {task: obb,    arm: obb_base, seed: 2, phase: 1}

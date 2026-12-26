@@ -1,33 +1,20 @@
-"""Historical P1 helpers shared by the two protocols."""
+"""Historical P1/P2 evaluation. Use revision_protocol for the patient-disjoint split."""
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-# 2026-09-07 BUG FOUND & FIXED: a checkpoint trained via an I-C
-# (detect_aux/HBBAuxTrainer) arm pickles its custom head module as
-# top-level `aux_angle.head` (train_matrix.py inserts REPO/pipe onto
-# sys.path so `pipe/aux_angle/` resolves as the top-level package
-# `aux_angle`) -- loading such a checkpoint from a script that never put
-# `pipe/` on sys.path raises `ModuleNotFoundError: No module named
-# 'aux_angle'` at unpickle time. Insert the same path here so eval can
-# load any checkpoint (plain HBB/OBB or I-C aux) uniformly.
-sys.path.insert(0, str(next(p for p in Path(__file__).resolve().parents if (p / "pipe").is_dir()) / "pipe"))
-
-# ---------------------------------------------------------------------------
-# Paths (Phase 0.1 fix: correct stale paths used by base.py / run_test_eval.py)
-# ---------------------------------------------------------------------------
-
 REPO = Path(__file__).resolve().parents[1]
-DATA_ROOT = Path(__import__("os").environ.get("JMLMC_DATA_ROOT", "data"))
-DATA_OBB_DIR = DATA_ROOT / "data_622_2"          # images/, labels/ (OBB, 8-coord)
-DATA_HBB_DIR = DATA_ROOT / "data_622_2_hbb"      # images/, labels/ (HBB, cx cy w h)
-
+sys.path.insert(0, str(REPO / "pipe"))
+DATA_ROOT = Path(os.environ.get("CS_DATA_ROOT", REPO / "data")).resolve()
+DATA_OBB_DIR = DATA_ROOT / "obb"
+DATA_HBB_DIR = DATA_ROOT / "hbb"
 OUT_DIR = REPO / "eval" / "outputs" / "common_protocol"
 PRED_CACHE_DIR = OUT_DIR / "preds"
 IMGSZ_DEFAULT = 800
@@ -96,6 +83,25 @@ def xyxy_iou_matrix(boxes1: np.ndarray, boxes2: np.ndarray) -> np.ndarray:
     return np.where(union > 0, inter / np.maximum(union, 1e-9), 0.0)
 
 
+def polygon_iou_matrix(polys1: List[np.ndarray], polys2: List[np.ndarray]) -> np.ndarray:
+    """Compute polygon IoU, preserving rows for degenerate polygons."""
+    from shapely.geometry import Polygon
+
+    def polygon(coords):
+        shape = Polygon(np.asarray(coords).reshape(-1, 2))
+        return shape if shape.is_valid else shape.buffer(0)
+
+    gt, pred = [list(map(polygon, group)) for group in (polys1, polys2)]
+    scores = np.zeros((len(gt), len(pred)))
+    for i, a in enumerate(gt):
+        for j, b in enumerate(pred):
+            overlap = a.intersection(b).area
+            union = a.area + b.area - overlap
+            if union > 0:
+                scores[i, j] = overlap / union
+    return scores
+
+
 def greedy_match(iou_mat: np.ndarray, pred_conf: np.ndarray, iouv: np.ndarray = IOUV) -> np.ndarray:
     """Greedy, confidence-ordered, class-agnostic (single class here) match,
     same semantics as ultralytics DetectionValidator.match_predictions:
@@ -158,7 +164,170 @@ def load_gt_obb_polygon_split(stem: str, split: str, img_size: int = 800) -> Lis
     return polys
 
 
+def negative_test_stems() -> List[str]:
+    """Return test images absent from the historical positive manifest."""
+    pos = set(read_split_list("test", "obb"))
+    img_dir = DATA_OBB_DIR / "images" / "test"
+    all_stems = {p.stem for p in img_dir.glob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png")}
+    return sorted(all_stems - pos)
+
+
+def run_inference(weights: str, task: str, split: str, imgsz: int = IMGSZ_DEFAULT,
+                   conf: float = 0.001, device: str = "0") -> Dict[str, List[dict]]:
+    """Run model on every image (positive split + negatives if split=='test')
+    and return {stem: [{"poly": 4x2 list, "conf": float}, ...]}.
+
+    task: 'detect' (HBB) | 'obb' | 'pose' (future, Phase 2).
+    """
+    from ultralytics import YOLO
+
+    model = YOLO(weights)
+    img_dir = DATA_OBB_DIR / "images" / split
+    stems = read_split_list(split, "obb")
+    if split == "test":
+        stems = stems + negative_test_stems()
+
+    preds: Dict[str, List[dict]] = {}
+    for stem in stems:
+        img_path = None
+        for ext in (".jpg", ".jpeg", ".png"):
+            p = img_dir / f"{stem}{ext}"
+            if p.exists():
+                img_path = p
+                break
+        if img_path is None:
+            preds[stem] = []
+            continue
+        r = model.predict(source=str(img_path), imgsz=imgsz, conf=conf, verbose=False, save=False)[0]
+        entries = []
+        if task == "obb" and getattr(r, "obb", None) is not None and len(r.obb):
+            corners = r.obb.xyxyxyxy.cpu().numpy()  # (N,4,2)
+            confs = r.obb.conf.cpu().numpy()
+            for c, cf in zip(corners, confs):
+                entries.append({"poly": c.tolist(), "conf": float(cf)})
+        elif task == "detect" and getattr(r, "boxes", None) is not None and len(r.boxes):
+            xyxy = r.boxes.xyxy.cpu().numpy()
+            confs = r.boxes.conf.cpu().numpy()
+            for b, cf in zip(xyxy, confs):
+                entries.append({"poly": hbb_xyxy_to_poly(b).tolist(), "conf": float(cf)})
+        preds[stem] = entries
+    return preds
+
+
+def cache_path(name: str, split: str) -> Path:
+    return PRED_CACHE_DIR / f"{name}_{split}.json"
+
+
+def save_predictions(name: str, split: str, preds: Dict[str, List[dict]]):
+    PRED_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(cache_path(name, split), "w") as f:
+        json.dump(preds, f)
+
+
+def load_predictions(name: str, split: str) -> Dict[str, List[dict]]:
+    with open(cache_path(name, split)) as f:
+        return json.load(f)
+
+
 # ---------------------------------------------------------------------------
-# Inference (cached)
+# Metric computation from cached predictions
 # ---------------------------------------------------------------------------
+
+def compute_p1_p2(preds: Dict[str, List[dict]], split: str, task: str) -> Dict[str, dict]:
+    """Compute P1 (HBB-space) and P2 (polygon-space) mAP50/mAP50-95/P/R.
+
+    Also returns Neg FP-rate (mean predictions/image on negative frames,
+    at the confidence that maximizes val F1 -- caller should pass a
+    val-selected conf via `preds` already filtered, OR we report raw
+    counts at all cached confidences here and let the caller threshold).
+    """
+    pos_stems = read_split_list(split, "obb")
+    neg_stems = negative_test_stems() if split == "test" else []
+
+    all_p1_tp, all_p1_conf = [], []
+    all_p2_tp, all_p2_conf = [], []
+    n_pos_gt = 0
+
+    for stem in pos_stems:
+        gt_polys = load_gt_obb_polygon_split(stem, split)
+        n_pos_gt += len(gt_polys)
+        pred_entries = preds.get(stem, [])
+        pred_polys = [np.array(e["poly"], dtype=np.float64) for e in pred_entries]
+        pred_conf = np.array([e["conf"] for e in pred_entries], dtype=np.float64)
+
+        # P1: reduce everything to axis-aligned HBB
+        gt_hbb = np.array([obb8_to_hbb_xyxy(p) for p in gt_polys]) if gt_polys else np.zeros((0, 4))
+        pred_hbb = np.array([obb8_to_hbb_xyxy(p) for p in pred_polys]) if pred_polys else np.zeros((0, 4))
+        iou1 = xyxy_iou_matrix(gt_hbb, pred_hbb)
+        tp1 = greedy_match(iou1, pred_conf)
+        all_p1_tp.append(tp1)
+        all_p1_conf.append(pred_conf)
+
+        # P2: polygon space (GT stays rotated OBB polygon; HBB pred becomes
+        # an axis-aligned polygon, i.e. gets penalized for background)
+        iou2 = polygon_iou_matrix(gt_polys, pred_polys)
+        tp2 = greedy_match(iou2, pred_conf)
+        all_p2_tp.append(tp2)
+        all_p2_conf.append(pred_conf)
+
+    def _agg(tps, confs, n_gt):
+        tp = np.concatenate(tps, axis=0) if tps else np.zeros((0, len(IOUV)))
+        conf = np.concatenate(confs, axis=0) if confs else np.zeros((0,))
+        pred_cls = np.zeros_like(conf)
+        target_cls = np.zeros(n_gt)
+        if len(conf) == 0 or n_gt == 0:
+            return {"map50": 0.0, "map5095": 0.0, "precision": 0.0, "recall": 0.0}
+        return _ap_per_class(tp, conf, pred_cls, target_cls)
+
+    p1 = _agg(all_p1_tp, all_p1_conf, n_pos_gt)
+    p2 = _agg(all_p2_tp, all_p2_conf, n_pos_gt)
+
+    # Neg FP-rate at a fixed conf grid (report a small table; caller picks
+    # the operating point from val when writing the manuscript table)
+    neg_fp = {}
+    if neg_stems:
+        for thr in (0.25, 0.5):
+            total = 0
+            for stem in neg_stems:
+                total += sum(1 for e in preds.get(stem, []) if e["conf"] >= thr)
+            neg_fp[f"conf>={thr}"] = round(total / len(neg_stems), 4)
+
+    return {"P1": p1, "P2": p2, "neg_fp_per_image": neg_fp, "n_gt": n_pos_gt, "n_neg_frames": len(neg_stems)}
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--weights", required=True)
+    ap.add_argument("--task", required=True, choices=["detect", "obb"])
+    ap.add_argument("--split", required=True, choices=["val", "test"])
+    ap.add_argument("--name", required=True, help="run identifier, e.g. yolo_hbb__s0")
+    ap.add_argument("--imgsz", type=int, default=IMGSZ_DEFAULT)
+    ap.add_argument("--conf", type=float, default=0.001)
+    ap.add_argument("--from-cache", action="store_true", help="skip inference, reuse cached predictions")
+    args = ap.parse_args()
+
+    if args.from_cache and cache_path(args.name, args.split).exists():
+        preds = load_predictions(args.name, args.split)
+    else:
+        preds = run_inference(args.weights, args.task, args.split, args.imgsz, args.conf)
+        save_predictions(args.name, args.split, preds)
+
+    metrics = compute_p1_p2(preds, args.split, args.task)
+    metrics["meta"] = {"weights": args.weights, "task": args.task, "split": args.split,
+                        "imgsz": args.imgsz, "conf": args.conf}
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = OUT_DIR / f"{args.name}_{args.split}.json"
+    with open(out_path, "w") as f:
+        json.dump(metrics, f, indent=2)
+    print(json.dumps(metrics, indent=2))
+    print(f"\nSaved -> {out_path}")
+
+
+if __name__ == "__main__":
+    main()
 

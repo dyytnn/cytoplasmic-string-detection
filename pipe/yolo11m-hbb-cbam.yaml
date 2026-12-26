@@ -1,0 +1,34 @@
+nc: 80
+scales:
+  m: [0.50, 1.00, 512]
+
+backbone:
+  - [-1, 1, Conv,  [64, 3, 2]]             # 0  P1/2
+  - [-1, 1, Conv,  [128, 3, 2]]            # 1  P2/4
+  - [-1, 2, C3k2, [256, false, 0.25]]      # 2
+  - [-1, 1, Conv,  [256, 3, 2]]            # 3  P3/8
+  - [-1, 2, C3k2, [512, false, 0.25]]      # 4  P3 output (512ch)
+  - [-1, 1, CBAM, [512]]                   # 5  CBAM P3
+  - [-1, 1, Conv,  [512, 3, 2]]            # 6  P4/16
+  - [-1, 2, C3k2, [512, true]]             # 7  P4 output (512ch)
+  - [-1, 1, CBAM, [512]]                   # 8  CBAM P4
+  - [-1, 1, Conv,  [1024, 3, 2]]           # 9  P5/32 (512ch capped)
+  - [-1, 2, C3k2, [1024, true]]            # 10 P5 output (512ch capped)
+  - [-1, 1, CBAM, [512]]                   # 11 CBAM P5
+  - [-1, 1, SPPF, [1024, 5]]              # 12
+  - [-1, 2, C2PSA, [1024]]               # 13
+
+head:
+  - [-1, 1, nn.Upsample, [None, 2, nearest]]   # 14
+  - [[-1, 8], 1, Concat, [1]]                  # 15  cat P4 CBAM
+  - [-1, 2, C3k2, [512, false]]                # 16
+  - [-1, 1, nn.Upsample, [None, 2, nearest]]   # 17
+  - [[-1, 5], 1, Concat, [1]]                  # 18  cat P3 CBAM
+  - [-1, 2, C3k2, [256, false]]                # 19  P3 neck
+  - [-1, 1, Conv, [256, 3, 2]]                 # 20
+  - [[-1, 16], 1, Concat, [1]]                # 21
+  - [-1, 2, C3k2, [512, false]]                # 22  P4 neck
+  - [-1, 1, Conv, [512, 3, 2]]                 # 23
+  - [[-1, 13], 1, Concat, [1]]                # 24  cat C2PSA
+  - [-1, 2, C3k2, [1024, true]]               # 25  P5 neck
+  - [[19, 22, 25], 1, Detect, [nc]]            # 26  Detect head
